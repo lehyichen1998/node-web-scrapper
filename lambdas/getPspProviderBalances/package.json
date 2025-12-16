@@ -1,0 +1,23 @@
+{
+  "name": "psp-payment-asia-scraper",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.812.0",
+    "@sparticuz/chromium": "^133.0.0",
+    "aws-sdk": "^2.1692.0",
+    "axios": "^1.9.0",
+    "dotenv": "^16.5.0",
+    "pg": "^8.16.0",
+    "puppeteer": "^19.11.1",
+    "puppeteer-core": "^24.9.0",
+    "uuid": "^11.1.0"
+  }
+}

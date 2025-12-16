@@ -1,0 +1,64 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Lambda function with VPC, 512MB memory, 10-minute timeout
+
+Parameters:
+  SubnetIds:
+    Type: CommaDelimitedList
+    Description: Comma-separated list of subnet IDs for Lambda VPC
+
+  SecurityGroupIds:
+    Type: CommaDelimitedList
+    Description: Comma-separated list of security group IDs for Lambda VPC
+
+  SecretsAccountId:
+    Type: String
+    Description: AWS Account ID that owns the SecretsManager secrets
+
+Globals:
+  Function:
+    Runtime: nodejs22
+    MemorySize: 512
+    Timeout: 600
+    Architectures:
+      - x86_64
+
+Resources:
+  PspBalanceScraperFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: psp-balance-scraper
+      Handler: index.handler
+      Runtime: nodejs22.x
+      CodeUri: lambdas/getPspProviderBalances/
+      Description: Lambda function running in VPC with 512MB and 10 min timeout
+      MemorySize: 512
+      Timeout: 600
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds: !Ref SecurityGroupIds
+      Environment:
+        Variables:
+          NODE_ENV: production
+          LOG_LEVEL: info
+      Tags:
+        Project: TreasuryProject
+        Owner: Finance
+      Policies:
+        - AWSLambdaVPCAccessExecutionRole
+        - Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource:
+                - !Sub arn:aws:secretsmanager:ap-southeast-2:${SecretsAccountId}:secret:BbmTech.Treasury.Api__DbCredentials-*
+                - !Sub arn:aws:secretsmanager:ap-southeast-2:${SecretsAccountId}:secret:BbmTech.Treasury.Api__ZotaPaySettings-*
+                - !Sub arn:aws:secretsmanager:ap-southeast-2:${SecretsAccountId}:secret:BbmTech.Treasury.Api__PaymentAsiaSettings-*
+      Events:
+        Every10Minutes:
+          Type: Schedule
+          Properties:
+            Schedule: rate(10 minutes)
+      Tracing: Active
+# 1.

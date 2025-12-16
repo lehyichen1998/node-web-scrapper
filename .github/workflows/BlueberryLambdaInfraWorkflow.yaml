@@ -1,0 +1,29 @@
+name: Blueberry Lambda Infra Workflow
+
+on:
+  push:
+    paths:
+      - "Blueberry.Lambda.Terraform/**"
+      - ".github/workflows/BlueberryLambdaInfra*.yaml"
+    branches:
+      - main
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    uses: ./.github/workflows/BlueberryLambdaInfraPipeline.yaml
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        environment: [staging, production]
+    with:
+      environment: ${{ matrix.environment }}
+      working-directory: Blueberry.Lambda.Terraform
+      bucket-name: ${{ matrix.environment == 'production' && 'blueberry-terraform-prod' || 'blueberry-terraform-staging' }}
+      use-github-token: true
+    secrets: inherit
+    # 1.

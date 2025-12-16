@@ -1,0 +1,181 @@
+name: "Blueberry Lambda Infra Pipeline"
+run-name: "Blueberry Lambda Infra Pipeline ${{ inputs.environment }}"
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      working-directory:
+        type: string
+        required: true
+      bucket-name:
+        type: string
+        required: true
+      use-github-token:
+        type: boolean
+        required: false
+      token-variable-name:
+        type: string
+        required: false
+        default: "GH_TOKEN"
+
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: string
+        required: true
+        description: "The environment to deploy to."
+      working-directory:
+        type: string
+        required: true
+        description: "Directory for Terraform"
+      bucket-name:
+        type: string
+        required: true
+        description: "S3 bucket for Terraform state"
+      use-github-token:
+        type: boolean
+        required: false
+        description: "Use GitHub token for auth"
+      token-variable-name:
+        type: string
+        required: false
+        default: "GH_TOKEN"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  Deploy:
+    uses: "Blueberry-Markets/Blueberry-Infra/.github/workflows/ProvisionAwsResources.yaml@main"
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      environment: ${{ inputs.environment }}
+      working-directory: ${{ inputs.working-directory }}
+      bucket-name: ${{ inputs.bucket-name }}
+      use-github-token: ${{ inputs.use-github-token }}
+
+  DeployLambda:
+    name: Deploy SAM
+    needs: Deploy
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v3
+
+      - name: Configure GitHub token
+        run: |
+          git config --global url."https://${{ secrets[inputs.token-variable-name] }}@github.com".insteadOf "https://github.com"
+
+      - name: Set up AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.ROLE_TO_ASSUME }}
+          role-session-name: blueberry-lambda-deploy
+          aws-region: ap-southeast-2
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Init Terraform
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          BACKOFFICE_TF_STATE_BUCKET: ${{ inputs.bucket-name }}
+        run: terraform init -backend-config="bucket=$BACKOFFICE_TF_STATE_BUCKET"
+
+      - name: Get and Export Terraform Outputs
+        id: tf-outputs
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          PRIVATE_SUBNET_ID=$(terraform output -raw private_subnet_id || echo "")
+          SECURITY_GROUP_ID=$(terraform output -raw security_group_id || echo "")
+          SECRETS_ACCOUNT_ID=$(terraform output -raw secrets_account_id || echo "")
+
+          echo "PRIVATE_SUBNET_ID=$PRIVATE_SUBNET_ID" >> $GITHUB_ENV
+          echo "SECURITY_GROUP_ID=$SECURITY_GROUP_ID" >> $GITHUB_ENV
+          echo "SECRETS_ACCOUNT_ID=$SECRETS_ACCOUNT_ID" >> $GITHUB_ENV
+
+      - name: Check and delete broken stack
+        id: check_stack
+        run: |
+          STACK_NAME=psp-balance-scraper-${{ inputs.environment }}
+          STATUS=$(aws cloudformation describe-stacks \
+            --stack-name $STACK_NAME \
+            --query "Stacks[0].StackStatus" \
+            --output text 2>/dev/null || echo "NOT_FOUND")
+
+          if [[ "$STATUS" == "ROLLBACK_COMPLETE" || "$STATUS" == "REVIEW_IN_PROGRESS" ]]; then
+            echo "Deleting broken stack $STACK_NAME..."
+            aws cloudformation delete-stack --stack-name $STACK_NAME
+            aws cloudformation wait stack-delete-complete --stack-name $STACK_NAME
+            STATUS="DELETED"
+          fi
+
+          echo "final_stack_status=$STATUS" >> $GITHUB_OUTPUT
+        env:
+          AWS_REGION: ap-southeast-2
+
+      - name: Set up SAM CLI
+        uses: aws-actions/setup-sam@v2
+
+      - name: Install Node dependencies
+        working-directory: lambdas/getPspProviderBalances
+        run: npm install --omit=dev
+
+      - name: Build SAM application
+        run: sam build
+
+      - name: Deploy SAM
+        if: steps.check_stack.outputs.final_stack_status != 'ROLLBACK_COMPLETE' && steps.check_stack.outputs.final_stack_status != 'REVIEW_IN_PROGRESS'
+        run: |
+          STACK_NAME=psp-balance-scraper-${{ inputs.environment }}
+          echo "Deploying $STACK_NAME"
+
+          DEPLOY_CMD="sam deploy \
+            --stack-name $STACK_NAME \
+            --region ap-southeast-2 \
+            --s3-bucket ${{ inputs.bucket-name }} \
+            --capabilities CAPABILITY_IAM"
+
+          if [[ -n "$PRIVATE_SUBNET_ID" && -n "$SECURITY_GROUP_ID" && -n "$SECRETS_ACCOUNT_ID" ]]; then
+            echo "✅ Including VPC parameters in deployment"
+            DEPLOY_CMD="$DEPLOY_CMD --parameter-overrides \
+              ParameterKey=SubnetIds,ParameterValue=$PRIVATE_SUBNET_ID \
+              ParameterKey=SecurityGroupIds,ParameterValue=$SECURITY_GROUP_ID \
+              ParameterKey=SecretsAccountId,ParameterValue=$SECRETS_ACCOUNT_ID"
+          else
+            echo "⚠️ Some values are missing. Skipping parameter override."
+          fi
+
+          echo "::group::Deploying with:"
+          echo "$DEPLOY_CMD"
+          echo "::endgroup::"
+
+          set +e
+          eval "$DEPLOY_CMD"
+          exit_code=$?
+          set -e
+
+          if [[ $exit_code -eq 1 ]]; then
+            echo "⚠️ No changes to deploy — treating as success."
+          elif [[ $exit_code -ne 0 ]]; then
+            echo "❌ SAM deploy failed with exit code $exit_code"
+            exit $exit_code
+          fi
+
+        env:
+          PRIVATE_SUBNET_ID: ${{ env.PRIVATE_SUBNET_ID }}
+          SECURITY_GROUP_ID: ${{ env.SECURITY_GROUP_ID }}
+          SECRETS_ACCOUNT_ID: ${{ env.SECRETS_ACCOUNT_ID }}
+# 1.

@@ -1,0 +1,13 @@
+*.log
+*.md
+*.ts
+*.sh
+*.env
+test
+tests
+coverage
+.vscode
+.git
+.gitignore
+Dockerfile
+.npmignore
